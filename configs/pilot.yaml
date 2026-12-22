@@ -2,6 +2,8 @@
 # (320 calls per model). Use it to check API parameters, output format compliance,
 # truncation (max_tokens) and cost before launching the main experiment.
 # Results go to results/pilot and are NOT part of the study.
+# Note: the pilot was run with Qwen max_tokens 4096 (see the pilot manifests); it found
+# truncation in C1, which led to the 7500 limit now inherited from main.yaml (METHODOLOGY §15, D1).
 
 extends: main.yaml
 

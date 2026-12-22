@@ -15,7 +15,7 @@ name: llm-eval-prompt
 
 services:
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.31.0}   # version of the main run; keep it fixed
     command:
       - --model
       - ${QWEN_MODEL:-Qwen/Qwen3.5-9B}

@@ -43,11 +43,15 @@ models:
   #   docker compose up -d vllm      (see docker-compose.yml), or on the host:
   #   vllm serve Qwen/Qwen3.5-9B --max-model-len 8192 --language-model-only --reasoning-parser qwen3
   # Recommended non-thinking sampling from the model card; thinking disabled via the chat template.
+  # max_tokens 7500 (not 4096): the pilot truncated 2/80 C1 responses at 4096, so the limit was
+  # raised before the main run (protocol deviation D1, METHODOLOGY.md §15). All 24,000 main
+  # responses were generated with 7500; triage.yaml inherits this value, so BEST and BEST+TRIAGE
+  # share it. 7500 output + ~500 prompt tokens fit MAX_MODEL_LEN=8192.
   - id: qwen35_9b
     backend: openai_compatible
     base_url: ${QWEN_BASE_URL:-http://localhost:8000/v1}   # Docker sets QWEN_BASE_URL=http://vllm:8000/v1
     model: Qwen/Qwen3.5-9B
-    max_tokens: 4096
+    max_tokens: 7500
     params: {temperature: 0.7, top_p: 0.8, presence_penalty: 1.5}
     extra_body:
       top_k: 20
