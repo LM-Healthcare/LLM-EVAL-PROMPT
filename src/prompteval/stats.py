@@ -65,12 +65,13 @@ def adjust(pvals: list[float], method: str = "holm") -> list[float]:
     return out.tolist()
 
 
-def gee_condition_effects(df: pd.DataFrame, reference: str) -> pd.DataFrame:
+def gee_condition_effects(df: pd.DataFrame, reference: str, cov_type: str = "robust") -> pd.DataFrame:
     """Per model x language: logistic GEE of correctness on condition, clustered by item.
 
-    Returns odds ratios of each condition vs the reference with robust 95% CIs.
-    Population-averaged counterpart of the mixed-effects model fitted in
-    analysis_r/glmm.R.
+    Returns odds ratios of each condition vs the reference with 95% CIs from the
+    chosen sandwich covariance: "robust" (primary) or "bias_reduced" (Mancl-DeRouen,
+    small-sample sensitivity). Population-averaged counterpart of the mixed-effects
+    model fitted in analysis_r/glmm.R.
     """
     import statsmodels.api as sm
     import statsmodels.formula.api as smf
@@ -107,7 +108,7 @@ def gee_condition_effects(df: pd.DataFrame, reference: str) -> pd.DataFrame:
                 warnings.simplefilter("ignore")
                 fit = smf.gee(formula, groups="question_code", data=sub,
                               family=sm.families.Binomial(),
-                              cov_struct=sm.cov_struct.Exchangeable()).fit()
+                              cov_struct=sm.cov_struct.Exchangeable()).fit(cov_type=cov_type)
                 ci = fit.conf_int()
                 bse, pvals = fit.bse, fit.pvalues
         except Exception as e:  # pragma: no cover

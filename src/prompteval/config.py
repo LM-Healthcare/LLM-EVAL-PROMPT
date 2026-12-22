@@ -69,6 +69,7 @@ DEFAULTS: dict[str, Any] = {
             "urgency_gold": "annotations/urgency_final.csv",
         },
         "gee": True,
+        "gee_bias_reduced": True,  # extra GEE with Mancl-DeRouen small-sample covariance
         "plots": True,
     },
 }

@@ -69,6 +69,16 @@ def test_end_to_end(tmp_path, fake_itamed, repo_root):
     assert {"condition_vs_reference", "language_it_vs_en"} <= set(c["family"])
     assert (c["mcnemar_p_adj"] >= c["mcnemar_p"] - 1e-12).all()
     assert (tmp_path / "results/main/analysis/report.md").exists()
+    assert (tmp_path / "results/main/analysis/gee_condition_effects_bias_reduced.csv").exists()
+
+    # sensitivity analysis: items excluded, written to another folder
+    codes = sorted(set(pd.read_csv(tmp_path / "results/main/analysis/responses_long.csv")["question_code"]))
+    drop = codes[:2]
+    sens = analyse(cfg, out_dir=tmp_path / "sens", exclude_items=drop, label="sensitivity")
+    assert sens["excluded_items"] == drop
+    sm = pd.read_csv(tmp_path / "sens" / "metrics_by_cell.csv")
+    assert (sm["n_items"] == len(codes) - 2).all()
+    assert "2 items excluded" in (tmp_path / "sens" / "report.md").read_text(encoding="utf-8")
 
     best_path = tmp_path / "results/main/best_conditions.json"
     best = select_best(cfg, best_path)

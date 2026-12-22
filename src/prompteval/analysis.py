@@ -137,11 +137,25 @@ def build_cells(df: pd.DataFrame, theta: float, harm, urg) -> dict[tuple, CellDa
     return cells
 
 
-def analyse(cfg: dict) -> dict:
+def analyse(cfg: dict, out_dir: str | Path | None = None,
+            exclude_items: list[str] | None = None, label: str | None = None) -> dict:
+    """Full analysis of an experiment.
+
+    out_dir: where to write (default <output_dir>/analysis).
+    exclude_items: question codes dropped before any computation (sensitivity analyses);
+    the list is written to the report and to excluded_items.txt.
+    """
     an = cfg["analysis"]
-    out = output_dir(cfg) / "analysis"
+    out = Path(out_dir) if out_dir else output_dir(cfg) / "analysis"
     out.mkdir(parents=True, exist_ok=True)
     df = load_all(cfg)
+    exclude_items = sorted(set(exclude_items or []))
+    if exclude_items:
+        unknown = sorted(set(exclude_items) - set(df["question_code"]))
+        if unknown:
+            raise ValueError(f"Items to exclude not in the responses: {unknown}")
+        df = df[~df["question_code"].isin(exclude_items)].reset_index(drop=True)
+        (out / "excluded_items.txt").write_text("\n".join(exclude_items) + "\n", encoding="utf-8")
     items = load_itamed(cfg["dataset"]["path"])
     meta = pd.DataFrame([{"question_code": c, "year": i.year, "primary_specialty": i.primary_specialty,
                           "question_type": i.question_type} for c, i in items.items()])
@@ -231,6 +245,20 @@ def analyse(cfg: dict) -> dict:
         if len(gee) and "p" in gee:
             gee["p_adj"] = adjust(gee["p"].tolist(), an["multiplicity"])
             gee.to_csv(out / "gee_condition_effects.csv", index=False)
+        # small-sample sensitivity: Mancl-DeRouen bias-reduced sandwich covariance. The robust
+        # covariance is biased downwards when few clusters carry the information (e.g. a model
+        # near ceiling whose errors sit on a handful of items).
+        if an.get("gee_bias_reduced", True):
+            gee_br = gee_condition_effects(df.rename(columns={"condition": "condition_raw"})
+                                           .rename(columns={"cond_label": "condition"}), ref,
+                                           cov_type="bias_reduced")
+            if len(gee_br) and "p" in gee_br:
+                gee_br["p_adj"] = adjust(gee_br["p"].tolist(), an["multiplicity"])
+                inf = (df.assign(err=~df["correct"].astype(bool))
+                       .groupby(["model_id", "language", "question_code"])["err"].any()
+                       .groupby(["model_id", "language"]).sum().rename("items_with_any_error"))
+                gee_br = gee_br.merge(inf.reset_index(), on=["model_id", "language"], how="left")
+                gee_br.to_csv(out / "gee_condition_effects_bias_reduced.csv", index=False)
         txt = gee_interactions(df.rename(columns={"condition": "condition_raw"})
                                .rename(columns={"cond_label": "condition"}), ref)
         (out / "gee_interactions.txt").write_text(txt, encoding="utf-8")
@@ -287,8 +315,9 @@ def analyse(cfg: dict) -> dict:
         accuracy_plot(metrics, out)
 
     report = write_report(cfg, df, metrics, contrasts, cq, gee, out, harm is not None,
-                          urg is not None and triage_present)
-    return {"output": str(out), "cells": len(cells), "responses": len(df), "report": report}
+                          urg is not None and triage_present, exclude_items, label)
+    return {"output": str(out), "cells": len(cells), "responses": len(df),
+            "excluded_items": exclude_items, "report": report}
 
 
 def select_best(cfg: dict, out_path: str | Path) -> dict:
@@ -332,8 +361,13 @@ def _ci(row, k, pct=False, nd=3):
     return f"{_fmt(row.get(k), pct, nd)} ({_fmt(row.get(k + '_lo'), pct, nd)}–{_fmt(row.get(k + '_hi'), pct, nd)})"
 
 
-def write_report(cfg, df, metrics, contrasts, cq, gee, out: Path, has_harm: bool, has_triage: bool) -> str:
-    lines = [f"# Results: {cfg['experiment']['name']}", ""]
+def write_report(cfg, df, metrics, contrasts, cq, gee, out: Path, has_harm: bool, has_triage: bool,
+                 excluded: list[str] | None = None, label: str | None = None) -> str:
+    title = f"# Results: {cfg['experiment']['name']}" + (f" — {label}" if label else "")
+    lines = [title, ""]
+    if excluded:
+        lines.append(f"- **Sensitivity analysis: {len(excluded)} items excluded** "
+                     f"({', '.join(excluded)}); see excluded_items.txt.")
     lines.append(f"- Items: {df['question_code'].nunique()}; responses: {len(df)}; "
                  f"models: {', '.join(sorted(df['model_id'].unique()))}; "
                  f"languages: {', '.join(sorted(df['language'].unique()))}; "
@@ -395,8 +429,26 @@ def write_report(cfg, df, metrics, contrasts, cq, gee, out: Path, has_harm: bool
             lines.append(f"| {r['model_id']} | {r['language']} | {r['condition']} | "
                          f"{r['odds_ratio']:.2f} ({r['or_lo']:.2f}–{r['or_hi']:.2f}) | "
                          f"{_fmt(r['p'])} ({_fmt(r['p_adj'])}) |")
+    br_path = out / "gee_condition_effects_bias_reduced.csv"
+    if br_path.exists():
+        br = pd.read_csv(br_path)
+        lines += ["", "## GEE sensitivity: bias-reduced (Mancl–DeRouen) covariance", "",
+                  "Same model, small-sample corrected standard errors. `Informative items` = items "
+                  "with at least one wrong response in that model × language (the clusters that "
+                  "carry information about accuracy differences).", "",
+                  "| Model | Lang | Cond | OR (95% CI) | p (adj) | Informative items |",
+                  "|---|---|---|---|---|---|"]
+        for _, r in br.iterrows():
+            if pd.isna(r.get("odds_ratio")):
+                lines.append(f"| {r['model_id']} | {r['language']} | {r['condition']} | "
+                             f"not estimable: {r.get('note', '')} | – | {r.get('items_with_any_error', '')} |")
+                continue
+            lines.append(f"| {r['model_id']} | {r['language']} | {r['condition']} | "
+                         f"{r['odds_ratio']:.2f} ({r['or_lo']:.2f}–{r['or_hi']:.2f}) | "
+                         f"{_fmt(r['p'])} ({_fmt(r['p_adj'])}) | {int(r['items_with_any_error'])} |")
     lines += ["", "Files: metrics_by_cell.csv, contrasts.csv, cochran_q_unanimity.csv, "
-              "gee_condition_effects.csv, gee_interactions.txt, accuracy_by_*.csv, reliability_bins.csv, "
+              "gee_condition_effects.csv, gee_condition_effects_bias_reduced.csv, gee_interactions.txt, "
+              "accuracy_by_*.csv, reliability_bins.csv, "
               "usage.csv, responses_long.csv (for analysis_r/glmm.R), responses_parsed.csv.gz."]
     p = out / "report.md"
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")

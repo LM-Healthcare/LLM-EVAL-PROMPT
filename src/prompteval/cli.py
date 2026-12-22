@@ -58,6 +58,12 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--max-tasks", type=int, default=None, help="stop after N new calls per model")
         if name == "select-best":
             p.add_argument("--out", default=None)
+        if name == "analyze":
+            p.add_argument("--out", default=None,
+                           help="output folder (default: <output_dir>/analysis)")
+            p.add_argument("--exclude-items", nargs="+", default=None, metavar="CODE",
+                           help="drop these question codes (sensitivity analysis)")
+            p.add_argument("--label", default=None, help="label added to the report title")
 
     p = sub.add_parser("export-distractors", help="rating sheets for chosen distractors")
     p.add_argument("-c", "--config", required=True)
@@ -67,7 +73,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--lang", default="it", choices=["it", "en"])
     p.add_argument("--out", default="annotations/distractors")
     p.add_argument("--only-new", action="store_true",
-                   help="skip distractors already in the final ratings file")
+                   help="skip distractors already in the final ratings file; sheets go to a new "
+                        "batch_<timestamp> subfolder so earlier sheets are never overwritten")
+    p.add_argument("--force", action="store_true", help="overwrite existing (blank) sheets")
 
     p = sub.add_parser("import-distractors", help="consolidate distractor ratings")
     p.add_argument("--files", nargs="+", required=True)
@@ -79,6 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--raters", nargs="+", default=["R1", "R2"])
     p.add_argument("--lang", default="it", choices=["it", "en"])
     p.add_argument("--out", default="annotations/urgency")
+    p.add_argument("--force", action="store_true", help="overwrite existing (blank) sheets")
 
     p = sub.add_parser("import-urgency", help="consolidate gold-urgency labels")
     p.add_argument("--files", nargs="+", required=True)
@@ -128,7 +137,7 @@ def main(argv: list[str] | None = None) -> None:
         _print(run_experiment(cfg, None, dry_run=True))
     elif a.cmd == "analyze":
         from .analysis import analyse
-        _print(analyse(cfg))
+        _print(analyse(cfg, a.out, a.exclude_items, a.label))
     elif a.cmd == "select-best":
         from .analysis import select_best
         out = a.out or str(output_dir(cfg) / "best_conditions.json")
@@ -139,12 +148,18 @@ def main(argv: list[str] | None = None) -> None:
         parsed = _parsed_from_dirs(a.dirs or [str(output_dir(cfg))])
         items = load_itamed(cfg["dataset"]["path"])
         existing = cfg["analysis"]["annotations"].get("distractor_ratings") if a.only_new else None
-        _print(export_distractor_sheets(parsed, items, Path(a.out), a.raters, a.lang,
-                                        existing=Path(existing) if existing else None))
+        out = Path(a.out)
+        if a.only_new:
+            import datetime as dt
+            out = out / f"batch_{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        _print(export_distractor_sheets(parsed, items, out, a.raters, a.lang,
+                                        existing=Path(existing) if existing else None,
+                                        force=a.force))
     elif a.cmd == "export-urgency":
         from .annotations import export_urgency_sheets
         from .dataset import select_items
-        _print(export_urgency_sheets(select_items(cfg), Path(a.out), a.raters, a.lang))
+        _print(export_urgency_sheets(select_items(cfg), Path(a.out), a.raters, a.lang,
+                                     force=a.force))
     elif a.cmd == "export-references":
         from .annotations import export_references
         parsed = _parsed_from_dirs([str(output_dir(cfg))])
