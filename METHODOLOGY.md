@@ -1,6 +1,8 @@
 # Study protocol — Prompting strategies, stability, calibration and harm of LLMs on Italian specialty-exam clinical cases
 
 *Version 2.0 — 5 October 2026. Supersedes the MedQA-based draft ("PE for Medical LLM Benchmarking").*
+*Version 2.1 — 22 December 2026: deviations that occurred during the main run and post-hoc
+sensitivity analyses are recorded in §15; the pre-specified design and analysis are unchanged.*
 *This document is the reference for the code in this repository: every parameter below maps to a
 config key in `configs/` and every metric to a function in `src/prompteval/`.*
 
@@ -140,7 +142,7 @@ with every response, and any edit after the pilot is a protocol deviation.
 | Native reasoning (main experiment) | off: `thinking: {type: between_tools}`, effort `high` | off: `enable_thinking: false` |
 | Sampling | API defaults (see below) | temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5 (model-card recommendation for non-thinking mode) |
 | Seed | not available | per run: `seed = 42 × 1000 + run` |
-| Max output tokens | 4,096 | 4,096 |
+| Max output tokens | 4,096 | 7,500 (pre-registered 4,096; deviation D1, §15) |
 
 **Sampling temperature.** The original plan fixed temperature at 0.7 for all models. This is not
 possible with the current Claude models: on Claude Opus 5.5 and Sonnet 5.5 any non-default
@@ -338,8 +340,9 @@ more sensitive. The discordance rate is re-estimated from the pilot.
   prompt-file hash and package version.
 - Runs are resumable and idempotent. The analysis is fully scripted (`prompteval analyze`).
 - Execution is containerised (`Dockerfile`, `docker-compose.yml`): the open model is served by the
-  official vLLM image, whose exact version tag is pinned before the main run and recorded, together
-  with the version reported by the server, in every run manifest.
+  official vLLM image, pinned to `vllm/vllm-openai:v0.31.0` (the version that served the main run,
+  see D2 in §15); the version reported by the server is recorded in every run manifest when the
+  server is reachable at launch.
 
 ### Execution order
 
@@ -391,8 +394,77 @@ Rscript analysis_r/glmm.R results/main/analysis/responses_long.csv C0   # sensit
 
 ## 14. Open items before the main run
 
+*Status at 22 December 2026 (the main run is complete).*
+
 1. Pin the ITAMed commit matching the final Zenodo version; regenerate the split if needed.
+   — The main run used commit `4d70e665…` (recorded in every manifest). Check that it matches the
+   final Zenodo record before publication.
 2. Pilot: confirm the API accepts the configured parameters, parse-failure rate < 2%, no truncation
    at 4,096 tokens (C1, C3), cost estimate; re-estimate the discordance rate (§10.9).
+   — Done. Parameters accepted; parse failures 0%. Truncation criterion not met for Qwen (2/80 C1
+   responses at 4,096) → D1. The discordance rate was not re-estimated before the main run → A2.
 3. Recruit and brief the 2–3 physician raters; pilot the harm rubric on ~30 distractors.
+   — Open. Urgency sheets exported (not yet filled); distractor sheets to be exported after the
+   secondary arms (single export from all three experiments).
 4. Decide on protocol registration (OSF) before launching `configs/main.yaml`.
+   — No registration before the main run; report the protocol version history instead.
+
+## 15. Deviations and post-hoc analyses
+
+Deviations from the pre-specified protocol (D) and analyses added after seeing the data (A). The
+pre-specified analysis of §10 is reported unchanged as the primary analysis; every A item is
+labelled exploratory in the paper.
+
+**D1 — Maximum output tokens for Qwen3.5-9B: 7,500 instead of 4,096.** The pilot truncated 2 of 80
+C1 responses of Qwen3.5-9B at 4,096 tokens (finish reason `length`), failing the pilot criterion
+"no truncation at 4,096". Before the main run the limit was raised to 7,500, which together with prompts
+of ≤ ~500 tokens fits the 8,192-token context of the vLLM server. All 24,000
+main-experiment responses of Qwen3.5-9B were generated with 7,500 (logged in the `request` field of
+every response and in manifest `manifest_20261111-112241.json`); 5 of them still ended at the limit
+(3 C1-EN, 2 C3-IT) and are analysed as recorded (no valid answer → wrong). Claude Sonnet 5.5 kept
+4,096 (no truncation). The value was set only at launch time and not committed; `configs/main.yaml`
+now states 7,500, so the triage arm, which inherits it, uses the same limit as the BEST responses it
+is compared with. Expected impact: none on the comparisons between conditions (one fixed limit per
+model across all conditions and languages); the limit is a model-specific setting like sampling (§5).
+
+**D2 — vLLM version recorded in one manifest only.** The client checks the server's `/version` when
+a launch starts; in seven of the eight main-experiment launches the server was not yet reachable and
+the manifest records `unavailable`. All Qwen3.5-9B responses were generated in one session
+(11 November 2026, 10:22–17:21 UTC) whose manifest records vLLM 0.31.0. The image is now pinned to
+`v0.31.0` (`.env.example`, `docker-compose.yml`) for the secondary arms.
+
+**D3 — Pilot completeness.** One pilot call of Qwen3.5-9B failed with a connection error and was not
+repeated (319/320). Pilot responses are not analysed, so there is no impact.
+
+**A1 — Sensitivity analysis: items on which both models converge on the same distractor.** In the
+main run 90% of Claude Sonnet 5.5's wrong responses fall on 5 items. On two items (`ssm2022251`,
+`ssm2023513`) the pooled modal answer of *both* models is the same distractor, which suggests a
+debatable official key rather than a model error. The full analysis of §10 is repeated without these
+two items (`prompteval analyze --exclude-items ssm2022251 ssm2023513`). The rule was defined after
+inspecting the data, so the analysis is exploratory; a physician review of every item whose modal
+answer is a distractor for at least one model (`items_flagged_for_key_review.csv`) is the
+confirmatory step, and its outcome is reported regardless of direction. The official key is never
+changed in the primary analysis.
+
+**A2 — Observed discordance and small-sample inference.** §10.9 assumed ~15% discordant item pairs
+for McNemar's test; the main run shows 2.0% on average (Qwen3.5-9B 1.7–5.7%, Claude Sonnet 5.5 0.3–1.0%)
+because accuracy is near ceiling. McNemar's test on majority votes therefore has very low power,
+and the response-level GEE carries the inference. Because the robust (sandwich) covariance is biased
+downwards when few clusters carry the information (for Claude Sonnet 5.5 only 9 items per language contain
+any error), the GEE is also reported with the Mancl–DeRouen bias-reduced covariance
+(`gee_condition_effects_bias_reduced.csv`), together with the number of informative items per
+model × language. The GLMM of §10.1 is the further sensitivity analysis.
+
+**A3 — GLMM with a random intercept for each prompt cell.** The pre-specified GLMM (§10.1) has a
+random intercept for the question only, so it treats the 10 runs of the same question × model ×
+language × condition as independent given the question. With run-to-run unanimity of 81–100% these
+runs are strongly correlated (estimated cell-level variance 8.8 on the logit scale), and the
+model's standard errors are too small: in the main run it finds Qwen3.5-9B IT C3 < C0 (Holm p 0.023),
+and without the two key-disagreement items also Claude Sonnet 5.5 IT C1 < C0 (p 0.025), effects that
+the GEE, robust to this correlation, does not support. The pre-specified GLMM is reported as
+planned, together with a variant that adds a random intercept for each cell
+(`Rscript analysis_r/glmm.R … C0 cell`); in that variant only Qwen3.5-9B IT C1 > C0 remains
+(Holm p 0.022), in agreement with the GEE. GLMM odds ratios are conditional on the question (and
+cell) and are therefore larger in magnitude than the population-averaged GEE odds ratios.
+Note also that `glmm.R` applies Holm within each model × language (3 tests), whereas the GEE family
+of §10.6 has 12 tests; GLMM p-values are not directly comparable with the GEE ones.

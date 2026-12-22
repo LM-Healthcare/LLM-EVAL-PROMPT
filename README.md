@@ -57,7 +57,26 @@ prompteval analyze  -c configs/main.yaml       # also triage.yaml, thinking_arm.
 ```
 
 Useful options: `run --model sonnet55` (one model only), `run --max-tasks 100` (stop after 100 new
-calls per model).
+calls per model), `analyze --out <folder>` (write the analysis elsewhere), `analyze --exclude-items
+<codes>` (sensitivity analysis without some items; listed in the report).
+
+### Final results of the main experiment
+
+```bash
+prompteval analyze -c configs/main.yaml --out results/main_final/1_primary_analysis
+prompteval analyze -c configs/main.yaml --out results/main_final/2_sensitivity_excl_key_disagreement \
+    --exclude-items ssm2022251 ssm2023513 --label "sensitivity: key-disagreement items excluded"
+for d in 1_primary_analysis 2_sensitivity_excl_key_disagreement; do
+  Rscript analysis_r/glmm.R results/main_final/$d/responses_long.csv C0        # pre-specified GLMM
+  Rscript analysis_r/glmm.R results/main_final/$d/responses_long.csv C0 cell   # + cell intercept (§15 A3)
+done
+python scripts/supplementary.py --config configs/main.yaml \
+    --primary results/main_final/1_primary_analysis \
+    --sensitivity results/main_final/2_sensitivity_excl_key_disagreement \
+    --out results/main_final/3_supplementary
+```
+
+Deviations from the protocol and post-hoc analyses are listed in METHODOLOGY.md §15.
 
 ### Clinician annotations
 
@@ -66,7 +85,9 @@ calls per model).
 prompteval export-distractors -c configs/main.yaml --from results/main results/triage results/thinking_arm --raters R1 R2
 prompteval import-distractors --files annotations/distractors/distractor_harm_R1.xlsx annotations/distractors/distractor_harm_R2.xlsx
 #   -> writes an adjudication sheet for disagreements; fill it and pass it with --adjudication
-#   -> later experiments: export-distractors --only-new
+#   -> later experiments: export-distractors --only-new   (sheets go to a new batch_<timestamp> folder;
+#      import-distractors appends them to the existing final file, earlier ratings are kept)
+#   -> export commands refuse to overwrite existing sheets (they may hold completed ratings); --force if blank
 
 # gold urgency for the triage arm
 prompteval export-urgency -c configs/main.yaml --raters R1 R2
@@ -112,6 +133,7 @@ results/<experiment>/
     metrics_by_cell.csv        all metrics with 95% cluster-bootstrap CIs
     contrasts.csv              condition vs reference, IT vs EN, model pairs (McNemar + Holm, paired bootstrap)
     gee_condition_effects.csv  odds ratios vs reference; gee_interactions.txt (joint model)
+    gee_condition_effects_bias_reduced.csv  same, Mancl-DeRouen small-sample covariance
     cochran_q_unanimity.csv, accuracy_by_{difficulty,year,specialty}.csv, reliability_bins.csv, usage.csv
     reliability_*.png, accuracy_by_condition.png
     responses_long.csv         input for analysis_r/glmm.R (mixed-effects sensitivity analysis)
@@ -134,5 +156,6 @@ prompts/        prompts.yaml (EN + IT)
 data/splits/    eval_split.json (frozen evaluation set + fine-tuning pool)
 src/prompteval/ dataset, split, prompts, backends/, runner, parsing, metrics, stats, analysis, annotations, plots, cli
 analysis_r/     glmm.R
+scripts/        supplementary.py (figures and tables for the paper)
 tests/
 ```
