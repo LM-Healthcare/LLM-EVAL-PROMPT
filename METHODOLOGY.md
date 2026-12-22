@@ -422,9 +422,10 @@ of ≤ ~500 tokens fits the 8,192-token context of the vLLM server. All 24,000
 main-experiment responses of Qwen3.5-9B were generated with 7,500 (logged in the `request` field of
 every response and in manifest `manifest_20261111-112241.json`); 5 of them still ended at the limit
 (3 C1-EN, 2 C3-IT) and are analysed as recorded (no valid answer → wrong). Claude Sonnet 5.5 kept
-4,096 (no truncation). The value was set only at launch time and not committed; `configs/main.yaml`
-now states 7,500, so the triage arm, which inherits it, uses the same limit as the BEST responses it
-is compared with. Expected impact: none on the comparisons between conditions (one fixed limit per
+4,096 (no truncation). The change was committed to `configs/main.yaml` on 11 November 2026 (commit
+`8548a8f`), two minutes before the Qwen launch, and the §5 table was updated (commit `036e254`);
+this section adds the rationale. The triage arm inherits the value, so it uses the same limit as
+the BEST responses it is compared with. Expected impact: none on the comparisons between conditions (one fixed limit per
 model across all conditions and languages); the limit is a model-specific setting like sampling (§5).
 
 **D2 — vLLM version recorded in one manifest only.** The client checks the server's `/version` when
