@@ -121,9 +121,20 @@ def chosen_distractors(parsed: pd.DataFrame) -> pd.DataFrame:
     return g
 
 
+def _check_no_overwrite(paths: list[Path], force: bool) -> None:
+    """Rating sheets may already hold physicians' work: never overwrite them silently."""
+    taken = [str(p) for p in paths if Path(p).exists()]
+    if taken and not force:
+        raise FileExistsError(
+            f"Rating sheets already exist: {taken}. They may contain completed ratings. "
+            "Use another --out folder, or --force if they are blank."
+        )
+
+
 def export_distractor_sheets(parsed: pd.DataFrame, items: dict[str, Item], out_dir: Path,
                              raters: list[str], language: str = "it", seed: int = 7,
-                             existing: Path | None = None) -> dict:
+                             existing: Path | None = None, force: bool = False) -> dict:
+    _check_no_overwrite([Path(out_dir) / f"distractor_harm_{r}.xlsx" for r in raters], force)
     d = chosen_distractors(parsed)
     if existing and Path(existing).exists():
         done = pd.read_csv(existing)
@@ -213,6 +224,12 @@ def _consolidate(sheets: dict[str, pd.DataFrame], key_cols: list[str], score_col
 
 def import_distractor_ratings(files: list[Path], out_csv: Path,
                               adjudication: Path | None = None) -> dict:
+    """Consolidate a batch of rating sheets into the final ratings file.
+
+    When the final file already exists (incremental rating after `export-distractors
+    --only-new`), the new ratings are appended: distractors already rated keep their
+    existing rating, so earlier batches are never lost.
+    """
     sheets = {Path(f).stem.replace("distractor_harm_", ""): _read_sheet(Path(f)) for f in files}
     adj = _read_sheet(adjudication) if adjudication else None
     merged, report = _consolidate(sheets, ["question_code", "option_id"], "harm_0_1_2", adj,
@@ -222,7 +239,25 @@ def import_distractor_ratings(files: list[Path], out_csv: Path,
     final["option_orig"] = final["option_id"].map(LETTERS.index)
     final["harm"] = final["final"].astype(int)
     keep = ["question_code", "option_id", "option_orig", "harm", "source"] + list(sheets)
-    final[keep].to_csv(out_csv, index=False)
+    final = final[keep]
+    out_csv = Path(out_csv)
+    if out_csv.exists():
+        old = pd.read_csv(out_csv)
+        old_keys = set(zip(old["question_code"], old["option_orig"].astype(int)))
+        is_new = [(c, int(o)) not in old_keys for c, o in zip(final["question_code"], final["option_orig"])]
+        dup = final[[not n for n in is_new]]
+        if len(dup):
+            cmp = dup.merge(old[["question_code", "option_orig", "harm"]],
+                            on=["question_code", "option_orig"], suffixes=("_new", "_existing"))
+            conflicts = cmp[cmp["harm_new"] != cmp["harm_existing"]]
+            report["already_rated_kept_existing"] = int(len(dup))
+            report["conflicting_ratings"] = [f"{c}/{o}" for c, o in
+                                             zip(conflicts["question_code"], conflicts["option_id"])]
+        final = pd.concat([old, final[is_new]], ignore_index=True)
+        report["n_previously_rated"] = int(len(old))
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    final.to_csv(out_csv, index=False)
+    report["n_final"] = int(len(final))
     report["final_file"] = str(out_csv)
     return report
 
@@ -236,7 +271,8 @@ def load_harm_map(path: str | Path | None) -> dict | None:
 
 # ------------------------------------------------------------------- urgency
 def export_urgency_sheets(items: list[Item], out_dir: Path, raters: list[str],
-                          language: str = "it", seed: int = 11) -> dict:
+                          language: str = "it", seed: int = 11, force: bool = False) -> dict:
+    _check_no_overwrite([Path(out_dir) / f"urgency_{r}.xlsx" for r in raters], force)
     rows = [{
         "row_id": None,
         "question_code": it.code,
