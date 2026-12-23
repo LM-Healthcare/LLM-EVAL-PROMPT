@@ -161,15 +161,40 @@ def gee_interactions(df: pd.DataFrame, reference: str) -> str:
         return f"GEE interaction model failed: {e}"
 
 
-def interrater(r1: pd.Series, r2: pd.Series, ordinal: bool = True) -> dict:
+def _kappa_ci(a: np.ndarray, b: np.ndarray, weights: str | None, n_boot: int, seed: int) -> list:
+    """Percentile bootstrap 95% CI of Cohen's kappa, resampling rated items."""
+    rng = np.random.default_rng(seed)
+    vals = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(n_boot):
+            i = rng.integers(0, len(a), len(a))
+            if len(set(a[i]) | set(b[i])) < 2:
+                continue  # kappa undefined when a resample has a single category
+            k = cohen_kappa_score(a[i], b[i], weights=weights)
+            if np.isfinite(k):
+                vals.append(k)
+    if len(vals) < n_boot // 2:
+        return [np.nan, np.nan]
+    return [float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5))]
+
+
+def interrater(r1: pd.Series, r2: pd.Series, ordinal: bool = True, n_boot: int = 2000,
+               seed: int = 20261223) -> dict:
+    """Agreement between two raters: percent agreement, Cohen's kappa (and linear-weighted
+    kappa for ordinal scales), each kappa with a bootstrap 95% CI over rated items."""
     m = r1.notna() & r2.notna()
     a, b = r1[m].astype(str), r2[m].astype(str)
     out = {"n": int(m.sum()), "percent_agreement": float((a == b).mean()) if m.any() else np.nan,
            "cohen_kappa": float(cohen_kappa_score(a, b)) if m.sum() > 1 else np.nan}
+    if m.sum() > 1 and n_boot:
+        out["cohen_kappa_ci95"] = _kappa_ci(a.to_numpy(), b.to_numpy(), None, n_boot, seed)
     if ordinal and m.sum() > 1:
         try:
-            out["cohen_kappa_linear"] = float(cohen_kappa_score(
-                r1[m].astype(int), r2[m].astype(int), weights="linear"))
+            ai, bi = r1[m].astype(int).to_numpy(), r2[m].astype(int).to_numpy()
+            out["cohen_kappa_linear"] = float(cohen_kappa_score(ai, bi, weights="linear"))
+            if n_boot:
+                out["cohen_kappa_linear_ci95"] = _kappa_ci(ai, bi, "linear", n_boot, seed)
         except (ValueError, TypeError):
             pass
     return out

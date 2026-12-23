@@ -24,6 +24,24 @@ def _parsed_from_dirs(dirs: list[str]) -> pd.DataFrame:
     return parse_frame(pd.concat(frames, ignore_index=True))
 
 
+def _log_import(cmd: str, inputs: list[str], report: dict, out: Path) -> None:
+    """Append every import to annotations/import_log.jsonl: when, which files (sha256), outcome."""
+    import datetime as dt
+
+    from .rater_package import sha256
+    entry = {
+        "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "command": cmd,
+        "inputs": {str(f): sha256(Path(f)) for f in inputs if Path(f).is_file()},
+        "output": str(out),
+        "report": report,
+    }
+    log = Path(out).parent / "import_log.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="prompteval", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -77,10 +95,18 @@ def main(argv: list[str] | None = None) -> None:
                         "batch_<timestamp> subfolder so earlier sheets are never overwritten")
     p.add_argument("--force", action="store_true", help="overwrite existing (blank) sheets")
 
+    def _import_opts(p, default_out):
+        p.add_argument("--adjudication", default=None, help="filled adjudication sheet")
+        p.add_argument("--consensus", action="store_true",
+                       help="the adjudication sheet was filled by the raters together (no third rater): "
+                            "resolved rows are labelled 'consensus' instead of 'adjudicated'")
+        p.add_argument("--out", default=default_out)
+
     p = sub.add_parser("import-distractors", help="consolidate distractor ratings")
     p.add_argument("--files", nargs="+", required=True)
-    p.add_argument("--adjudication", default=None)
-    p.add_argument("--out", default="annotations/distractor_harm_final.csv")
+    p.add_argument("--allow-missing", action="store_true",
+                   help="send unrated rows to adjudication instead of stopping")
+    _import_opts(p, "annotations/distractor_harm_final.csv")
 
     p = sub.add_parser("export-urgency", help="gold-urgency sheets for the evaluation items")
     p.add_argument("-c", "--config", required=True)
@@ -91,13 +117,37 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("import-urgency", help="consolidate gold-urgency labels")
     p.add_argument("--files", nargs="+", required=True)
-    p.add_argument("--adjudication", default=None)
-    p.add_argument("--out", default="annotations/urgency_final.csv")
+    p.add_argument("--allow-missing", action="store_true")
+    _import_opts(p, "annotations/urgency_final.csv")
 
-    p = sub.add_parser("export-references", help="sample of C3 references to verify")
+    p = sub.add_parser("export-references", help="sample of C3 references to verify (blind to model)")
     p.add_argument("-c", "--config", required=True)
     p.add_argument("--per-model", type=int, default=150)
-    p.add_argument("--out", default="annotations/references/references_to_verify.csv")
+    p.add_argument("--out", default="annotations/references/verifica_riferimenti.xlsx")
+    p.add_argument("--force", action="store_true")
+
+    p = sub.add_parser("import-references", help="consolidate the reference verification")
+    p.add_argument("--file", required=True)
+    p.add_argument("--mapping", required=True)
+    p.add_argument("--out", default="annotations/references_final.csv")
+
+    p = sub.add_parser("export-package",
+                       help="all physician sheets in delivery order, instructions and manifest")
+    p.add_argument("-c", "--config", required=True)
+    p.add_argument("--from", dest="dirs", nargs="+", default=None,
+                   help="experiment output dirs whose chosen distractors are rated (default: this experiment)")
+    p.add_argument("--raters", nargs="+", default=["R1", "R2"])
+    p.add_argument("--lang", default="it", choices=["it", "en"])
+    p.add_argument("--pilot", type=int, default=30, help="distractors in the harm pilot")
+    p.add_argument("--references-per-model", type=int, default=150)
+    p.add_argument("--out", default="annotations/round1")
+    p.add_argument("--force", action="store_true", help="rebuild an existing (blank) package")
+
+    p = sub.add_parser("import-key-review", help="consolidate both phases of the key review")
+    p.add_argument("--blind", nargs="+", required=True, help="phase 1 sheets (revisione_cieca_*.xlsx)")
+    p.add_argument("--verdict", nargs="+", required=True, help="phase 2 sheets (revisione_in_chiaro_*.xlsx)")
+    p.add_argument("--mapping", required=True, help="interno_non_consegnare/key_review_mapping.csv")
+    _import_opts(p, "annotations/key_review_final.csv")
 
     a = ap.parse_args(argv)
 
@@ -124,11 +174,24 @@ def main(argv: list[str] | None = None) -> None:
         _print({"written": a.out, **split["summary"]})
         return
 
-    if a.cmd in ("import-distractors", "import-urgency"):
-        from .annotations import import_distractor_ratings, import_urgency
-        fn = import_distractor_ratings if a.cmd == "import-distractors" else import_urgency
-        _print(fn([Path(f) for f in a.files], Path(a.out),
-                  Path(a.adjudication) if a.adjudication else None))
+    if a.cmd in ("import-distractors", "import-urgency", "import-key-review", "import-references"):
+        from .annotations import (import_distractor_ratings, import_key_review, import_references,
+                                  import_urgency)
+        adj = Path(a.adjudication) if getattr(a, "adjudication", None) else None
+        resolution = "consensus" if getattr(a, "consensus", False) else "adjudicated"
+        if a.cmd == "import-key-review":
+            inputs = a.blind + a.verdict + [a.mapping]
+            rep = import_key_review([Path(f) for f in a.blind], [Path(f) for f in a.verdict],
+                                    Path(a.mapping), Path(a.out), adj, resolution)
+        elif a.cmd == "import-references":
+            inputs = [a.file, a.mapping]
+            rep = import_references(Path(a.file), Path(a.mapping), Path(a.out))
+        else:
+            fn = import_distractor_ratings if a.cmd == "import-distractors" else import_urgency
+            inputs = list(a.files)
+            rep = fn([Path(f) for f in a.files], Path(a.out), adj, resolution, a.allow_missing)
+        _log_import(a.cmd, inputs + ([str(adj)] if adj else []), rep, Path(a.out))
+        _print(rep)
         return
 
     from .config import load_config, output_dir
@@ -169,7 +232,14 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "export-references":
         from .annotations import export_references
         parsed = _parsed_from_dirs([str(output_dir(cfg))])
-        _print(export_references(parsed, Path(a.out), a.per_model))
+        _print(export_references(parsed, Path(a.out), a.per_model, force=a.force))
+    elif a.cmd == "export-package":
+        from .dataset import load_itamed, select_items
+        from .rater_package import build_package
+        dirs = a.dirs or [str(output_dir(cfg))]
+        parsed = _parsed_from_dirs(dirs)
+        _print(build_package(parsed, load_itamed(cfg["dataset"]["path"]), select_items(cfg), Path(a.out),
+                             a.raters, dirs, a.lang, a.pilot, a.references_per_model, a.force))
 
 
 if __name__ == "__main__":
