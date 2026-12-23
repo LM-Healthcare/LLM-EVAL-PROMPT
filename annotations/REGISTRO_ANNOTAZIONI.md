@@ -14,7 +14,7 @@ committato in git: le date dei commit dimostrano che le regole sono state fissat
 |---|---|
 | 23/12/2026 | Procedura fissata in METHODOLOGY.md §8 (v2.2), prima che qualsiasi medico veda un foglio. |
 | 23/12/2026 | Pacchetto `annotations/round1` generato con `prompteval export-package` dalle 48.000 risposte dell'esperimento principale. Hash di ogni file in `annotations/round1/manifest.json`. Nessun foglio ancora consegnato. |
-| 23/12/2026 | I fogli di urgenza esportati in precedenza (stesso ordine per i due medici, mai compilati né consegnati) sono stati spostati in `annotations/_obsoleti_non_usare/` e sostituiti da quelli del pacchetto. |
+| 23/12/2026 | I fogli di urgenza esportati in precedenza (stesso ordine per i due medici, mai compilati né consegnati) sono stati sostituiti da quelli del pacchetto ed eliminati, dopo aver verificato che fossero vuoti. |
 
 ## Cosa contiene il pacchetto `round1`
 
