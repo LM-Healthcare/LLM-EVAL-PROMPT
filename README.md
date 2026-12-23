@@ -82,25 +82,43 @@ Deviations from the protocol and post-hoc analyses are listed in METHODOLOGY.md 
 
 ### Clinician annotations
 
+The full procedure (order of deliveries, blinding, rules) is in METHODOLOGY.md §8; the delivery
+log is `annotations/REGISTRO_ANNOTAZIONI.md`.
+
 ```bash
-# distractor harm: sheets for every distractor chosen by any model (blind to model and condition)
-prompteval export-distractors -c configs/main.yaml --from results/main results/triage results/thinking_arm --raters R1 R2
-prompteval import-distractors --files annotations/distractors/distractor_harm_R1.xlsx annotations/distractors/distractor_harm_R2.xlsx
-#   -> writes an adjudication sheet for disagreements; fill it and pass it with --adjudication
-#   -> later experiments: export-distractors --only-new   (sheets go to a new batch_<timestamp> folder;
-#      import-distractors appends them to the existing final file, earlier ratings are kept)
-#   -> export commands refuse to overwrite existing sheets (they may hold completed ratings); --force if blank
+# 1. build every sheet at once, in delivery order, with instructions (docx) and manifest (sha256)
+prompteval export-package -c configs/main.yaml --raters R1 R2 --out annotations/round1
+#   consegna_1_subito/                 blind key review          -> hand out now
+#   consegna_2_dopo_la_1/              key review with key + harm pilot -> after delivery 1 is back
+#   consegna_3_dopo_riunione_pilota/   distractor harm + urgency  -> after the calibration meeting
+#   consegna_riferimenti/              reference verification    -> any time, one verifier
+#   interno_non_consegnare/            hidden mappings: never to raters, not in git, back them up
 
-# gold urgency for the triage arm
-prompteval export-urgency -c configs/main.yaml --raters R1 R2
-prompteval import-urgency --files annotations/urgency/urgency_R1.xlsx annotations/urgency/urgency_R2.xlsx
+# 2. imports (each one stops on blank, edited or out-of-scale rows, and is logged with sha256
+#    in annotations/import_log.jsonl). Disagreements -> <name>_adjudication.xlsx: fill it and
+#    re-run with --adjudication <file> (add --consensus if R1 and R2 resolved them together)
+R=annotations/round1
+prompteval import-key-review --blind $R/consegna_1_subito/R1/revisione_cieca_R1.xlsx $R/consegna_1_subito/R2/revisione_cieca_R2.xlsx \
+    --verdict $R/consegna_2_dopo_la_1/R1/revisione_in_chiaro_R1.xlsx $R/consegna_2_dopo_la_1/R2/revisione_in_chiaro_R2.xlsx \
+    --mapping $R/interno_non_consegnare/key_review_mapping.csv
+prompteval import-distractors --out annotations/distractor_harm_pilot.csv \
+    --files $R/consegna_2_dopo_la_1/R1/distractor_harm_pilot_R1.xlsx $R/consegna_2_dopo_la_1/R2/distractor_harm_pilot_R2.xlsx
+prompteval import-distractors \
+    --files $R/consegna_3_dopo_riunione_pilota/R1/distractor_harm_R1.xlsx $R/consegna_3_dopo_riunione_pilota/R2/distractor_harm_R2.xlsx
+prompteval import-urgency \
+    --files $R/consegna_3_dopo_riunione_pilota/R1/urgency_R1.xlsx $R/consegna_3_dopo_riunione_pilota/R2/urgency_R2.xlsx
+prompteval import-references --file $R/consegna_riferimenti/verifica_riferimenti.xlsx \
+    --mapping $R/interno_non_consegnare/references_mapping.csv
 
-# C3 references to verify
-prompteval export-references -c configs/main.yaml --per-model 150
+# 3. later experiments: only the distractors not rated yet (new batch_<timestamp> folder;
+#    the import appends to the final file and keeps earlier ratings)
+prompteval export-distractors -c configs/main.yaml --from results/triage results/thinking_arm --only-new
 ```
 
 `analyze` picks up `annotations/distractor_harm_final.csv` and `annotations/urgency_final.csv`
-automatically (paths in `analysis.annotations`).
+automatically (paths in `analysis.annotations`). `import-key-review` prints the command for the
+sensitivity analysis without contested keys. Export commands never overwrite existing sheets
+(they may hold completed ratings); `--force` only for blank ones.
 
 ## Configuration
 

@@ -8,3 +8,6 @@ results/
 !results/.gitkeep
 annotations/**/*.xlsx
 ISTRUZIONI_LOCALI.md
+# Hidden mappings of the physician package (item ids -> question codes, references -> models).
+# Keep them out of git until the blind phases are returned; back them up elsewhere.
+annotations/**/interno_non_consegnare/
