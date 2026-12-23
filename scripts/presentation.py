@@ -108,6 +108,236 @@ def build_data(res: Path) -> dict:
     return d
 
 
+CHART_JS = r"""
+const COL = { sonnet55: "#257de0", qwen35_9b: "#f47230", ok: "#00b894", ko: "#6a4ce2",
+              ink: "#191919", ink2: "#666666", grid: "#e7e7e7", axis: "#c2c2c2", surface: "#ffffff" };
+const MODEL_NAME = { sonnet55: "Claude Sonnet 5.5", qwen35_9b: "Qwen3.5-9B" };
+const NS = "http://www.w3.org/2000/svg";
+const fmt = (x, d = 1) => Number(x).toLocaleString("it-IT", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function html(tag, parent, text, cls) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// ---------------------------------------------------------------- tooltip
+const tip = document.getElementById("tip");
+function showTip(evt, lines) {
+  tip.replaceChildren();
+  for (const l of lines) {
+    const row = html("div", tip, undefined, l.cls || "");
+    if (l.color) { row.className = "row"; const b = html("b", row); b.style.background = l.color; }
+    const s = html("span", row, l.text, l.v ? "v" : "k");
+  }
+  tip.style.display = "block";
+  let x, y;
+  if (evt.clientX !== undefined && evt.type !== "focus") { x = evt.clientX; y = evt.clientY; }
+  else { const r = evt.currentTarget.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top; }
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(window.innerWidth - w - 8, x + 14) + "px";
+  tip.style.top = Math.max(8, y - h - 12) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+function bindTip(node, lines) {
+  node.setAttribute("tabindex", "0");
+  node.classList.add("hit");
+  node.addEventListener("pointermove", e => showTip(e, lines()));
+  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("focus", e => showTip(e, lines()));
+  node.addEventListener("blur", hideTip);
+}
+
+// ---------------------------------------------------------------- legend + table
+function legend(host, items, bar) {
+  const lg = html("div", host, undefined, "legend");
+  for (const it of items) {
+    const s = html("span", lg);
+    const i = html("i", s, undefined, bar ? "bar" : ""); i.style.background = it.color;
+    s.appendChild(document.createTextNode(it.name));
+  }
+}
+function dataTable(host, head, rows) {
+  const d = html("details", host, undefined, "data");
+  html("summary", d, "Tabella dei dati");
+  const t = html("table", d);
+  const tr = html("tr", t);
+  head.forEach(h => html("th", tr, h));
+  rows.forEach(r => { const row = html("tr", t); r.forEach(c => html("td", row, c)); });
+}
+
+// ---------------------------------------------------------------- interval plot
+// rows: {group,label,series,est,lo,hi,highlight,p}
+function intervalPlot(id, rows, o) {
+  const host = document.getElementById(id);
+  if (o.legend) legend(host, o.legend);
+  const W = o.width || 700, L = o.labelW || 230, R = 26, T = 6, rowH = o.rowH || 21, gH = 26;
+  let y = T;
+  const pos = [];
+  let last = null;
+  for (const r of rows) {
+    if (r.group !== last) { y += (last === null ? 0 : 8); pos.push({ g: r.group, y: y + 17 }); y += gH; last = r.group; }
+    pos.push({ r, y: y + rowH / 2 }); y += rowH;
+  }
+  const plotBottom = y + 4, H = plotBottom + 46;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
+  const lg = o.log;
+  const tx = v => lg ? Math.log(v) : v;
+  const x0 = tx(o.min), x1 = tx(o.max);
+  const X = v => L + (tx(Math.min(Math.max(v, o.min), o.max)) - x0) / (x1 - x0) * (W - L - R);
+  for (const t of o.ticks) {
+    el("line", { x1: X(t), x2: X(t), y1: T, y2: plotBottom, stroke: COL.grid, "stroke-width": 1 }, svg);
+    el("text", { x: X(t), y: plotBottom + 18, "text-anchor": "middle", "font-size": 13, fill: COL.ink2, "font-variant-numeric": "tabular-nums" }, svg, o.tickFmt ? o.tickFmt(t) : t);
+  }
+  el("line", { x1: L, x2: W - R, y1: plotBottom, y2: plotBottom, stroke: COL.axis, "stroke-width": 1 }, svg);
+  el("text", { x: L + (W - L - R) / 2, y: plotBottom + 40, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
+  if (o.ref !== undefined) {
+    el("line", { x1: X(o.ref), x2: X(o.ref), y1: T, y2: plotBottom, stroke: COL.ink2, "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
+    if (o.refLabel) el("text", { x: X(o.ref) + 6, y: T + 10, "font-size": 12, fill: COL.ink2 }, svg, o.refLabel);
+  }
+  for (const p of pos) {
+    if (p.g) { el("text", { x: 0, y: p.y, "font-size": 14, "font-weight": 650, fill: COL.ink }, svg, p.g); continue; }
+    const r = p.r, c = COL[r.series];
+    const g = el("g", {}, svg);
+    el("rect", { class: "band", x: 0, y: p.y - rowH / 2, width: W, height: rowH, fill: "transparent" }, g);
+    el("text", { x: L - 12, y: p.y + 4.5, "text-anchor": "end", "font-size": 13.5, fill: r.highlight ? COL.ink : COL.ink2, "font-weight": r.highlight ? 650 : 400 }, g, r.label);
+    if (r.lo !== undefined) el("line", { class: "mark", x1: X(r.lo), x2: X(r.hi), y1: p.y, y2: p.y, stroke: c, "stroke-width": 2, "stroke-linecap": "round" }, g);
+    el("circle", { class: "mark", cx: X(r.est), cy: p.y, r: r.highlight ? 6 : 4.5, fill: c, stroke: COL.surface, "stroke-width": 2 }, g);
+    if (r.highlight && o.labelHighlight) el("text", { x: X(r.hi !== undefined ? r.hi : r.est) + 8, y: p.y + 4.5, "font-size": 13, "font-weight": 650, fill: COL.ink }, g, o.valFmt(r.est));
+    bindTip(g, () => {
+      const out = [{ text: o.valFmt(r.est) + (r.lo !== undefined ? `  (IC ${o.valFmt(r.lo)} – ${o.valFmt(r.hi)})` : ""), v: true },
+                   { text: `${r.group} · ${r.label}`, color: c }];
+      if (r.p !== undefined) out.push({ text: `p corretto ${r.p < 0.001 ? "< 0,001" : fmt(r.p, 3)}` });
+      return out;
+    });
+  }
+  const head = o.tableHead || ["Gruppo", "Riga", "Stima", "IC basso", "IC alto"];
+  dataTable(host, head.concat(rows[0].p !== undefined ? ["p corretto"] : []),
+    rows.map(r => [r.group, r.label, o.valFmt(r.est), r.lo !== undefined ? o.valFmt(r.lo) : "", r.hi !== undefined ? o.valFmt(r.hi) : ""]
+      .concat(r.p !== undefined ? [r.p < 0.001 ? "< 0,001" : fmt(r.p, 3)] : [])));
+}
+
+// ---------------------------------------------------------------- bars (horizontal, from a baseline)
+function barPlot(id, rows, o) {
+  const host = document.getElementById(id);
+  const W = 700, L = 210, R = 60, rowH = 30, gH = 28, T = 4, bh = 18;
+  let y = T; const pos = []; let last = null;
+  for (const r of rows) {
+    if (r.group !== last) { y += (last === null ? 0 : 10); pos.push({ g: r.group, y: y + 18 }); y += gH; last = r.group; }
+    pos.push({ r, y: y + rowH / 2 }); y += rowH;
+  }
+  const plotBottom = y + 4, H = plotBottom + 44;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
+  const X = v => L + v / o.max * (W - L - R);
+  for (const t of o.ticks) {
+    el("line", { x1: X(t), x2: X(t), y1: T, y2: plotBottom, stroke: COL.grid, "stroke-width": 1 }, svg);
+    el("text", { x: X(t), y: plotBottom + 18, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, t.toLocaleString("it-IT"));
+  }
+  el("text", { x: L + (W - L - R) / 2, y: plotBottom + 38, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
+  for (const p of pos) {
+    if (p.g) { el("text", { x: 0, y: p.y, "font-size": 14, "font-weight": 650, fill: COL.ink }, svg, p.g); continue; }
+    const r = p.r, c = COL[r.series], w = X(r.est) - L, top = p.y - bh / 2, rad = Math.min(4, w / 2);
+    const g = el("g", {}, svg);
+    el("rect", { class: "band", x: 0, y: p.y - rowH / 2, width: W, height: rowH, fill: "transparent" }, g);
+    el("text", { x: L - 12, y: p.y + 4.5, "text-anchor": "end", "font-size": 13.5, fill: COL.ink2 }, g, r.label);
+    el("path", { class: "mark", fill: c, d: `M${L},${top} H${L + w - rad} Q${L + w},${top} ${L + w},${top + rad} V${top + bh - rad} Q${L + w},${top + bh} ${L + w - rad},${top + bh} H${L} Z` }, g);
+    el("text", { x: L + w + 8, y: p.y + 4.5, "font-size": 13, fill: COL.ink, "font-variant-numeric": "tabular-nums" }, g, r.est.toLocaleString("it-IT"));
+    bindTip(g, () => [{ text: r.est.toLocaleString("it-IT") + " token", v: true }, { text: `${r.group} · ${r.label}`, color: c }]);
+  }
+  el("line", { x1: L, x2: L, y1: T, y2: plotBottom, stroke: COL.axis, "stroke-width": 1 }, svg);
+  dataTable(host, ["Modello", "Condizione", "Token medi per risposta"], rows.map(r => [r.group, r.label, r.est.toLocaleString("it-IT")]));
+}
+
+// ---------------------------------------------------------------- grouped columns, small multiples
+function columnPanels(id, panels, cats, o) {
+  const host = document.getElementById(id);
+  legend(host, panels[0].series.map(s => ({ name: s.name.replace(/ \(n.*/, ""), color: COL[s.key] })), true);
+  const PW = 560, gap = 40, W = PW * panels.length + gap * (panels.length - 1), T = 30, Hp = 190, B = 44, L = 40;
+  const H = T + Hp + B;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
+  panels.forEach((pn, k) => {
+    const ox = k * (PW + gap), innerW = PW - L - 4;
+    const band = innerW / cats.length, n = pn.series.length;
+    const bw = Math.min(24, (band - 8) / n - 2);
+    const Y = v => T + Hp - v / o.max * Hp;
+    el("text", { x: ox, y: 16, "font-size": 15, "font-weight": 650, fill: COL.ink }, svg, pn.title);
+    for (const t of o.ticks) {
+      el("line", { x1: ox + L, x2: ox + PW, y1: Y(t), y2: Y(t), stroke: COL.grid, "stroke-width": 1 }, svg);
+      el("text", { x: ox + L - 8, y: Y(t) + 4, "text-anchor": "end", "font-size": 12, fill: COL.ink2 }, svg, t + "%");
+    }
+    el("line", { x1: ox + L, x2: ox + PW, y1: T + Hp, y2: T + Hp, stroke: COL.axis, "stroke-width": 1 }, svg);
+    cats.forEach((cat, i) => {
+      const cx = ox + L + band * i + band / 2;
+      el("text", { x: cx, y: T + Hp + 17, "text-anchor": "middle", "font-size": 12, fill: COL.ink2 }, svg, cat);
+      const g = el("g", {}, svg);
+      el("rect", { class: "band", x: cx - band / 2, y: T, width: band, height: Hp, fill: "transparent" }, g);
+      pn.series.forEach((s, j) => {
+        const v = s.values[i], h = Hp - (Y(v) - T), x = cx - (n * (bw + 2)) / 2 + j * (bw + 2) + 1, top = Y(v), rad = Math.min(4, h / 2);
+        if (h <= 0) return;
+        el("path", { class: "mark", fill: COL[s.key], d: `M${x},${T + Hp} V${top + rad} Q${x},${top} ${x + rad},${top} H${x + bw - rad} Q${x + bw},${top} ${x + bw},${top + rad} V${T + Hp} Z` }, g);
+      });
+      bindTip(g, () => [{ text: `${pn.title} · confidenza ${cat}` }].concat(pn.series.map(s => ({ text: `${fmt(s.values[i])}%  ${s.name.replace(/ \(n.*/, "")}`, color: COL[s.key] }))));
+    });
+    el("text", { x: ox + L + innerW / 2, y: H - 6, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
+  });
+  const head = ["Modello", "Serie"].concat(cats);
+  const rows = [];
+  panels.forEach(pn => pn.series.forEach(s => rows.push([pn.title, s.name].concat(s.values.map(v => fmt(v))))));
+  dataTable(host, head, rows);
+}
+
+// ---------------------------------------------------------------- step lines with crosshair
+function stepLines(id, series, o) {
+  const host = document.getElementById(id);
+  const W = 700, L = 52, R = 110, T = 30, Hp = 312, B = 46, H = T + Hp + B;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
+  const X = v => L + v / o.xmax * (W - L - R), Y = v => T + Hp - v / 100 * Hp;
+  for (const t of [0, 25, 50, 75, 100]) {
+    el("line", { x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: COL.grid, "stroke-width": 1 }, svg);
+    el("text", { x: L - 8, y: Y(t) + 4, "text-anchor": "end", "font-size": 12, fill: COL.ink2 }, svg, t + "%");
+  }
+  for (const t of o.xticks) el("text", { x: X(t), y: T + Hp + 18, "text-anchor": "middle", "font-size": 12, fill: COL.ink2 }, svg, t);
+  el("line", { x1: L, x2: W - R, y1: T + Hp, y2: T + Hp, stroke: COL.axis, "stroke-width": 1 }, svg);
+  el("text", { x: L + (W - L - R) / 2, y: H - 6, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
+  el("text", { x: 0, y: 12, "font-size": 12, fill: COL.ink2 }, svg, o.yTitle);
+  for (const s of series) {
+    let d = `M${X(0)},${Y(0)}`;
+    for (let i = 1; i < s.points.length; i++) { const [x, yv] = s.points[i]; d += ` H${X(x)} V${Y(yv)}`; }
+    el("path", { d, fill: "none", stroke: COL[s.series], "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    const [lx, ly] = s.points[s.points.length - 1];
+    el("circle", { cx: X(lx), cy: Y(ly), r: 4.5, fill: COL[s.series], stroke: COL.surface, "stroke-width": 2 }, svg);
+    el("text", { x: X(lx) + 10, y: Y(ly) + (s.series === "sonnet55" ? 22 : 14), "font-size": 13, fill: COL.ink }, svg, `${s.name}`);
+    el("text", { x: X(lx) + 10, y: Y(ly) + (s.series === "sonnet55" ? 38 : 30), "font-size": 12, fill: COL.ink2 }, svg, `${s.n_items} domande`);
+  }
+  const cross = el("line", { x1: 0, x2: 0, y1: T, y2: T + Hp, stroke: COL.ink2, "stroke-width": 1, visibility: "hidden" }, svg);
+  const hit = el("rect", { x: L, y: T, width: W - L - R, height: Hp, fill: "transparent" }, svg);
+  const at = (s, k) => { if (k > s.points.length - 1) return 100; return s.points[k][1]; };
+  const move = e => {
+    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
+    const k = Math.max(1, Math.min(o.xmax, Math.round((loc.x - L) / (W - L - R) * o.xmax)));
+    cross.setAttribute("x1", X(k)); cross.setAttribute("x2", X(k)); cross.setAttribute("visibility", "visible");
+    showTip(e, [{ text: `prime ${k} domande` }].concat(series.map(s => ({ text: `${fmt(at(s, k))}% degli errori  ${s.name}`, color: COL[s.series] }))));
+  };
+  hit.addEventListener("pointermove", move);
+  hit.addEventListener("pointerleave", () => { hideTip(); cross.setAttribute("visibility", "hidden"); });
+  const rows = [];
+  for (let k = 1; k <= o.xmax; k++) rows.push([k].concat(series.map(s => fmt(at(s, k)))));
+  dataTable(host, ["Domande"].concat(series.map(s => s.name + " (% cumulata)")), rows);
+}
+
+"""
+
+
 HTML = r"""<!DOCTYPE html>
 <html lang="it">
 <head>
@@ -292,7 +522,7 @@ details.data[open] { position: absolute; z-index: 5; background: var(--surface);
         <h3>Il controllo degli effetti di contorno</h3>
         <ul>
           <li>Versione inglese allineata, rivista da un medico bilingue.</li>
-          <li>Ordine delle opzioni rimescolato a ogni ripetizione (seme fisso): la posizione della risposta giusta non aiuta.</li>
+          <li>Nell'originale la risposta giusta è sempre A: le opzioni sono rimescolate una volta per domanda (seme fisso), con lo stesso ordine in tutte le condizioni, lingue e ripetizioni.</li>
           <li>Ogni risposta è una richiesta nuova, senza memoria delle precedenti.</li>
         </ul>
       </div>
@@ -712,232 +942,7 @@ details.data[open] { position: absolute; z-index: 5; background: var(--surface);
 
 <script>
 const DATA = __DATA__;
-const COL = { sonnet55: "#257de0", qwen35_9b: "#f47230", ok: "#00b894", ko: "#6a4ce2",
-              ink: "#191919", ink2: "#666666", grid: "#e7e7e7", axis: "#c2c2c2", surface: "#ffffff" };
-const MODEL_NAME = { sonnet55: "Claude Sonnet 5.5", qwen35_9b: "Qwen3.5-9B" };
-const NS = "http://www.w3.org/2000/svg";
-const fmt = (x, d = 1) => Number(x).toLocaleString("it-IT", { minimumFractionDigits: d, maximumFractionDigits: d });
-
-function el(tag, attrs, parent, text) {
-  const e = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
-  if (text !== undefined) e.textContent = text;
-  if (parent) parent.appendChild(e);
-  return e;
-}
-function html(tag, parent, text, cls) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  if (parent) parent.appendChild(e);
-  return e;
-}
-
-// ---------------------------------------------------------------- tooltip
-const tip = document.getElementById("tip");
-function showTip(evt, lines) {
-  tip.replaceChildren();
-  for (const l of lines) {
-    const row = html("div", tip, undefined, l.cls || "");
-    if (l.color) { row.className = "row"; const b = html("b", row); b.style.background = l.color; }
-    const s = html("span", row, l.text, l.v ? "v" : "k");
-  }
-  tip.style.display = "block";
-  let x, y;
-  if (evt.clientX !== undefined && evt.type !== "focus") { x = evt.clientX; y = evt.clientY; }
-  else { const r = evt.currentTarget.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top; }
-  const w = tip.offsetWidth, h = tip.offsetHeight;
-  tip.style.left = Math.min(window.innerWidth - w - 8, x + 14) + "px";
-  tip.style.top = Math.max(8, y - h - 12) + "px";
-}
-function hideTip() { tip.style.display = "none"; }
-function bindTip(node, lines) {
-  node.setAttribute("tabindex", "0");
-  node.classList.add("hit");
-  node.addEventListener("pointermove", e => showTip(e, lines()));
-  node.addEventListener("pointerleave", hideTip);
-  node.addEventListener("focus", e => showTip(e, lines()));
-  node.addEventListener("blur", hideTip);
-}
-
-// ---------------------------------------------------------------- legend + table
-function legend(host, items, bar) {
-  const lg = html("div", host, undefined, "legend");
-  for (const it of items) {
-    const s = html("span", lg);
-    const i = html("i", s, undefined, bar ? "bar" : ""); i.style.background = it.color;
-    s.appendChild(document.createTextNode(it.name));
-  }
-}
-function dataTable(host, head, rows) {
-  const d = html("details", host, undefined, "data");
-  html("summary", d, "Tabella dei dati");
-  const t = html("table", d);
-  const tr = html("tr", t);
-  head.forEach(h => html("th", tr, h));
-  rows.forEach(r => { const row = html("tr", t); r.forEach(c => html("td", row, c)); });
-}
-
-// ---------------------------------------------------------------- interval plot
-// rows: {group,label,series,est,lo,hi,highlight,p}
-function intervalPlot(id, rows, o) {
-  const host = document.getElementById(id);
-  if (o.legend) legend(host, o.legend);
-  const W = o.width || 700, L = o.labelW || 230, R = 26, T = 6, rowH = o.rowH || 21, gH = 26;
-  let y = T;
-  const pos = [];
-  let last = null;
-  for (const r of rows) {
-    if (r.group !== last) { y += (last === null ? 0 : 8); pos.push({ g: r.group, y: y + 17 }); y += gH; last = r.group; }
-    pos.push({ r, y: y + rowH / 2 }); y += rowH;
-  }
-  const plotBottom = y + 4, H = plotBottom + 46;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
-  const lg = o.log;
-  const tx = v => lg ? Math.log(v) : v;
-  const x0 = tx(o.min), x1 = tx(o.max);
-  const X = v => L + (tx(Math.min(Math.max(v, o.min), o.max)) - x0) / (x1 - x0) * (W - L - R);
-  for (const t of o.ticks) {
-    el("line", { x1: X(t), x2: X(t), y1: T, y2: plotBottom, stroke: COL.grid, "stroke-width": 1 }, svg);
-    el("text", { x: X(t), y: plotBottom + 18, "text-anchor": "middle", "font-size": 13, fill: COL.ink2, "font-variant-numeric": "tabular-nums" }, svg, o.tickFmt ? o.tickFmt(t) : t);
-  }
-  el("line", { x1: L, x2: W - R, y1: plotBottom, y2: plotBottom, stroke: COL.axis, "stroke-width": 1 }, svg);
-  el("text", { x: L + (W - L - R) / 2, y: plotBottom + 40, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
-  if (o.ref !== undefined) {
-    el("line", { x1: X(o.ref), x2: X(o.ref), y1: T, y2: plotBottom, stroke: COL.ink2, "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
-    if (o.refLabel) el("text", { x: X(o.ref) + 6, y: T + 10, "font-size": 12, fill: COL.ink2 }, svg, o.refLabel);
-  }
-  for (const p of pos) {
-    if (p.g) { el("text", { x: 0, y: p.y, "font-size": 14, "font-weight": 650, fill: COL.ink }, svg, p.g); continue; }
-    const r = p.r, c = COL[r.series];
-    const g = el("g", {}, svg);
-    el("rect", { class: "band", x: 0, y: p.y - rowH / 2, width: W, height: rowH, fill: "transparent" }, g);
-    el("text", { x: L - 12, y: p.y + 4.5, "text-anchor": "end", "font-size": 13.5, fill: r.highlight ? COL.ink : COL.ink2, "font-weight": r.highlight ? 650 : 400 }, g, r.label);
-    if (r.lo !== undefined) el("line", { class: "mark", x1: X(r.lo), x2: X(r.hi), y1: p.y, y2: p.y, stroke: c, "stroke-width": 2, "stroke-linecap": "round" }, g);
-    el("circle", { class: "mark", cx: X(r.est), cy: p.y, r: r.highlight ? 6 : 4.5, fill: c, stroke: COL.surface, "stroke-width": 2 }, g);
-    if (r.highlight && o.labelHighlight) el("text", { x: X(r.hi !== undefined ? r.hi : r.est) + 8, y: p.y + 4.5, "font-size": 13, "font-weight": 650, fill: COL.ink }, g, o.valFmt(r.est));
-    bindTip(g, () => {
-      const out = [{ text: o.valFmt(r.est) + (r.lo !== undefined ? `  (IC ${o.valFmt(r.lo)} – ${o.valFmt(r.hi)})` : ""), v: true },
-                   { text: `${r.group} · ${r.label}`, color: c }];
-      if (r.p !== undefined) out.push({ text: `p corretto ${r.p < 0.001 ? "< 0,001" : fmt(r.p, 3)}` });
-      return out;
-    });
-  }
-  const head = o.tableHead || ["Gruppo", "Riga", "Stima", "IC basso", "IC alto"];
-  dataTable(host, head.concat(rows[0].p !== undefined ? ["p corretto"] : []),
-    rows.map(r => [r.group, r.label, o.valFmt(r.est), r.lo !== undefined ? o.valFmt(r.lo) : "", r.hi !== undefined ? o.valFmt(r.hi) : ""]
-      .concat(r.p !== undefined ? [r.p < 0.001 ? "< 0,001" : fmt(r.p, 3)] : [])));
-}
-
-// ---------------------------------------------------------------- bars (horizontal, from a baseline)
-function barPlot(id, rows, o) {
-  const host = document.getElementById(id);
-  const W = 700, L = 210, R = 60, rowH = 30, gH = 28, T = 4, bh = 18;
-  let y = T; const pos = []; let last = null;
-  for (const r of rows) {
-    if (r.group !== last) { y += (last === null ? 0 : 10); pos.push({ g: r.group, y: y + 18 }); y += gH; last = r.group; }
-    pos.push({ r, y: y + rowH / 2 }); y += rowH;
-  }
-  const plotBottom = y + 4, H = plotBottom + 44;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
-  const X = v => L + v / o.max * (W - L - R);
-  for (const t of o.ticks) {
-    el("line", { x1: X(t), x2: X(t), y1: T, y2: plotBottom, stroke: COL.grid, "stroke-width": 1 }, svg);
-    el("text", { x: X(t), y: plotBottom + 18, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, t.toLocaleString("it-IT"));
-  }
-  el("text", { x: L + (W - L - R) / 2, y: plotBottom + 38, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
-  for (const p of pos) {
-    if (p.g) { el("text", { x: 0, y: p.y, "font-size": 14, "font-weight": 650, fill: COL.ink }, svg, p.g); continue; }
-    const r = p.r, c = COL[r.series], w = X(r.est) - L, top = p.y - bh / 2, rad = Math.min(4, w / 2);
-    const g = el("g", {}, svg);
-    el("rect", { class: "band", x: 0, y: p.y - rowH / 2, width: W, height: rowH, fill: "transparent" }, g);
-    el("text", { x: L - 12, y: p.y + 4.5, "text-anchor": "end", "font-size": 13.5, fill: COL.ink2 }, g, r.label);
-    el("path", { class: "mark", fill: c, d: `M${L},${top} H${L + w - rad} Q${L + w},${top} ${L + w},${top + rad} V${top + bh - rad} Q${L + w},${top + bh} ${L + w - rad},${top + bh} H${L} Z` }, g);
-    el("text", { x: L + w + 8, y: p.y + 4.5, "font-size": 13, fill: COL.ink, "font-variant-numeric": "tabular-nums" }, g, r.est.toLocaleString("it-IT"));
-    bindTip(g, () => [{ text: r.est.toLocaleString("it-IT") + " token", v: true }, { text: `${r.group} · ${r.label}`, color: c }]);
-  }
-  el("line", { x1: L, x2: L, y1: T, y2: plotBottom, stroke: COL.axis, "stroke-width": 1 }, svg);
-  dataTable(host, ["Modello", "Condizione", "Token medi per risposta"], rows.map(r => [r.group, r.label, r.est.toLocaleString("it-IT")]));
-}
-
-// ---------------------------------------------------------------- grouped columns, small multiples
-function columnPanels(id, panels, cats, o) {
-  const host = document.getElementById(id);
-  legend(host, panels[0].series.map(s => ({ name: s.name.replace(/ \(n.*/, ""), color: COL[s.key] })), true);
-  const PW = 560, gap = 40, W = PW * panels.length + gap * (panels.length - 1), T = 30, Hp = 190, B = 44, L = 40;
-  const H = T + Hp + B;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
-  panels.forEach((pn, k) => {
-    const ox = k * (PW + gap), innerW = PW - L - 4;
-    const band = innerW / cats.length, n = pn.series.length;
-    const bw = Math.min(24, (band - 8) / n - 2);
-    const Y = v => T + Hp - v / o.max * Hp;
-    el("text", { x: ox, y: 16, "font-size": 15, "font-weight": 650, fill: COL.ink }, svg, pn.title);
-    for (const t of o.ticks) {
-      el("line", { x1: ox + L, x2: ox + PW, y1: Y(t), y2: Y(t), stroke: COL.grid, "stroke-width": 1 }, svg);
-      el("text", { x: ox + L - 8, y: Y(t) + 4, "text-anchor": "end", "font-size": 12, fill: COL.ink2 }, svg, t + "%");
-    }
-    el("line", { x1: ox + L, x2: ox + PW, y1: T + Hp, y2: T + Hp, stroke: COL.axis, "stroke-width": 1 }, svg);
-    cats.forEach((cat, i) => {
-      const cx = ox + L + band * i + band / 2;
-      el("text", { x: cx, y: T + Hp + 17, "text-anchor": "middle", "font-size": 12, fill: COL.ink2 }, svg, cat);
-      const g = el("g", {}, svg);
-      el("rect", { class: "band", x: cx - band / 2, y: T, width: band, height: Hp, fill: "transparent" }, g);
-      pn.series.forEach((s, j) => {
-        const v = s.values[i], h = Hp - (Y(v) - T), x = cx - (n * (bw + 2)) / 2 + j * (bw + 2) + 1, top = Y(v), rad = Math.min(4, h / 2);
-        if (h <= 0) return;
-        el("path", { class: "mark", fill: COL[s.key], d: `M${x},${T + Hp} V${top + rad} Q${x},${top} ${x + rad},${top} H${x + bw - rad} Q${x + bw},${top} ${x + bw},${top + rad} V${T + Hp} Z` }, g);
-      });
-      bindTip(g, () => [{ text: `${pn.title} · confidenza ${cat}` }].concat(pn.series.map(s => ({ text: `${fmt(s.values[i])}%  ${s.name.replace(/ \(n.*/, "")}`, color: COL[s.key] }))));
-    });
-    el("text", { x: ox + L + innerW / 2, y: H - 6, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
-  });
-  const head = ["Modello", "Serie"].concat(cats);
-  const rows = [];
-  panels.forEach(pn => pn.series.forEach(s => rows.push([pn.title, s.name].concat(s.values.map(v => fmt(v))))));
-  dataTable(host, head, rows);
-}
-
-// ---------------------------------------------------------------- step lines with crosshair
-function stepLines(id, series, o) {
-  const host = document.getElementById(id);
-  const W = 700, L = 52, R = 110, T = 30, Hp = 312, B = 46, H = T + Hp + B;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": o.aria }, host);
-  const X = v => L + v / o.xmax * (W - L - R), Y = v => T + Hp - v / 100 * Hp;
-  for (const t of [0, 25, 50, 75, 100]) {
-    el("line", { x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: COL.grid, "stroke-width": 1 }, svg);
-    el("text", { x: L - 8, y: Y(t) + 4, "text-anchor": "end", "font-size": 12, fill: COL.ink2 }, svg, t + "%");
-  }
-  for (const t of o.xticks) el("text", { x: X(t), y: T + Hp + 18, "text-anchor": "middle", "font-size": 12, fill: COL.ink2 }, svg, t);
-  el("line", { x1: L, x2: W - R, y1: T + Hp, y2: T + Hp, stroke: COL.axis, "stroke-width": 1 }, svg);
-  el("text", { x: L + (W - L - R) / 2, y: H - 6, "text-anchor": "middle", "font-size": 13, fill: COL.ink2 }, svg, o.xTitle);
-  el("text", { x: 0, y: 12, "font-size": 12, fill: COL.ink2 }, svg, o.yTitle);
-  for (const s of series) {
-    let d = `M${X(0)},${Y(0)}`;
-    for (let i = 1; i < s.points.length; i++) { const [x, yv] = s.points[i]; d += ` H${X(x)} V${Y(yv)}`; }
-    el("path", { d, fill: "none", stroke: COL[s.series], "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
-    const [lx, ly] = s.points[s.points.length - 1];
-    el("circle", { cx: X(lx), cy: Y(ly), r: 4.5, fill: COL[s.series], stroke: COL.surface, "stroke-width": 2 }, svg);
-    el("text", { x: X(lx) + 10, y: Y(ly) + (s.series === "sonnet55" ? 22 : 14), "font-size": 13, fill: COL.ink }, svg, `${s.name}`);
-    el("text", { x: X(lx) + 10, y: Y(ly) + (s.series === "sonnet55" ? 38 : 30), "font-size": 12, fill: COL.ink2 }, svg, `${s.n_items} domande`);
-  }
-  const cross = el("line", { x1: 0, x2: 0, y1: T, y2: T + Hp, stroke: COL.ink2, "stroke-width": 1, visibility: "hidden" }, svg);
-  const hit = el("rect", { x: L, y: T, width: W - L - R, height: Hp, fill: "transparent" }, svg);
-  const at = (s, k) => { if (k > s.points.length - 1) return 100; return s.points[k][1]; };
-  const move = e => {
-    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
-    const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
-    const k = Math.max(1, Math.min(o.xmax, Math.round((loc.x - L) / (W - L - R) * o.xmax)));
-    cross.setAttribute("x1", X(k)); cross.setAttribute("x2", X(k)); cross.setAttribute("visibility", "visible");
-    showTip(e, [{ text: `prime ${k} domande` }].concat(series.map(s => ({ text: `${fmt(at(s, k))}% degli errori  ${s.name}`, color: COL[s.series] }))));
-  };
-  hit.addEventListener("pointermove", move);
-  hit.addEventListener("pointerleave", () => { hideTip(); cross.setAttribute("visibility", "hidden"); });
-  const rows = [];
-  for (let k = 1; k <= o.xmax; k++) rows.push([k].concat(series.map(s => fmt(at(s, k)))));
-  dataTable(host, ["Domande"].concat(series.map(s => s.name + " (% cumulata)")), rows);
-}
-
+__CHART_JS__
 // ---------------------------------------------------------------- draw
 const pct = v => fmt(v) + "%";
 const MODEL_LEGEND = [{ name: "Qwen3.5-9B", color: COL.qwen35_9b }, { name: "Claude Sonnet 5.5", color: COL.sonnet55 }];
@@ -1012,7 +1017,8 @@ def main() -> None:
     data = build_data(Path(a.results))
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(HTML.replace("__DATA__", json.dumps(data, ensure_ascii=False)), encoding="utf-8")
+    out.write_text(HTML.replace("__CHART_JS__", CHART_JS).replace("__DATA__", json.dumps(data, ensure_ascii=False)),
+                   encoding="utf-8")
     print({"out": str(out), "slides": HTML.count('<section class="slide')})
 
 
